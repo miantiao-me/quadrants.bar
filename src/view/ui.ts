@@ -71,17 +71,18 @@ export function panelStyle(
     pressed: { background: red + (dark ? "26" : "1f") },
   };
   const compact = env.openMode === "flyout" || env.openMode === "dialog";
-  const preferredWidth = compact ? 620 : 1040;
+  const preferredWidth = compact ? 460 : 1040;
   const preferredHeight = compact ? 520 : 680;
   const w = env.viewport?.width || preferredWidth;
-  const height = env.viewport?.height || preferredHeight;
+  const titleBar = env.viewport?.titleBar?.height ?? 0;
+  const height = (env.viewport?.height || preferredHeight) - titleBar;
   const tiny = w < 560;
   const short = height < 300;
   const small = w < 860 || height < 545;
   const frame = tiny ? 5 : Math.round(clamp(Math.min(w, height) * 0.025, 9, 32));
   const axisInset = short ? 3 : small ? 8 : Math.round(Math.min(w, height) * 0.033);
   // Leave room for the host’s pin and close controls above the axis label.
-  const topFrame = env.openMode === "window" ? Math.max(frame, 36 - axisInset) : frame;
+  const topFrame = env.openMode === "window" && !titleBar ? Math.max(frame, 44 - axisInset) : frame;
   const cellHeight = (height - topFrame - frame) / 2;
   const rowHeight = short ? 24 : small ? 34 : Math.round(clamp(height * 0.054, 38, 56));
   const size = short ? 12 : tiny ? 13 : small ? 14 : Math.round(clamp(w * 0.0131, 16, 21));

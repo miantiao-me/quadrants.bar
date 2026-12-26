@@ -3,7 +3,7 @@ export interface Environment {
   readonly phase?: "preflight" | "live";
   inputs?: Record<string, unknown>;
   openMode?: "flyout" | "dialog" | "window" | "fullscreen";
-  viewport?: { width: number; height: number };
+  viewport?: { width: number; height: number; titleBar?: { height: number } };
 }
 
 interface PanelState {

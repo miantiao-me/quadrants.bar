@@ -53,6 +53,25 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+test("keeps the task draft across compact and immersive sizes", async () => {
+  const { app, invoke } = await session();
+  invoke("blank-0");
+  invoke("input", "onChange", "Draft");
+  for (const openMode of ["flyout", "dialog", "window"] as const) {
+    const panel = app.render({
+      openMode,
+      viewport: { width: 560, height: 300, titleBar: { height: 38 } },
+    }).panel;
+    assert.ok(
+      nodes(panel)
+        .filter((n) => n.type === "Text")
+        .every((n) => Number(n.props.fontSize ?? 13) >= 11),
+    );
+    assert.equal(panel.props.preferredWidth, openMode === "window" ? 1040 : 460);
+    assert.equal(nodes(panel).find((n) => n.props.key === "input")?.props.value, "Draft");
+  }
+});
+
 test("only list space and plus start new tasks, text edits and checkboxes toggle", async () => {
   const { invoke, find, press, storage } = await session();
   assert.equal(find("quadrant-0")?.props.onClick, undefined);

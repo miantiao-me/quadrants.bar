@@ -1,4 +1,4 @@
-<bar protocol-version="0" min-app-version="0.6.0" version="0.1.0" id="quadrants" title="Quadrants"
+<bar protocol-version="0" min-app-version="0.6.0" version="0.1.1" id="quadrants" title="Quadrants"
   description="Sort tasks by importance and urgency on one full-screen page."
   category="productivity" icon="ri:layout-grid-line" open-mode="fullscreen" window-style="frameless"
   placements="menubar" material="solid" refresh="0" keep-alive="true"

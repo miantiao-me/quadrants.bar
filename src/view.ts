@@ -10,7 +10,6 @@ export function panel(board: Board, env: Environment, host: PanelHost) {
   const { axes, tr, dark, tool, layout, palette } = style;
   const {
     width: w,
-    tiny,
     short,
     small,
     frame,
@@ -51,7 +50,7 @@ export function panel(board: Board, env: Environment, host: PanelHost) {
   const commands = { edit, parkDraft, navigate, showMenu, closeMenu };
   function axis(vertical: boolean) {
     const props = {
-      fontSize: short ? 9 : tiny ? 10 : small ? 11 : Math.round(clamp(w * 0.01, 13, 16)),
+      fontSize: small ? 11 : Math.round(clamp(w * 0.01, 13, 16)),
       textColor: soft,
       fontWeight: 500,
       shrink: 0,
@@ -65,7 +64,7 @@ export function panel(board: Board, env: Environment, host: PanelHost) {
         ignoreInput: true,
         alignItems: "center",
         justify: "center",
-        gap: short ? 2 : small ? 4 : 8,
+        gap: 8,
         padding: axisInset,
       },
       text(axes[vertical ? 2 : 0], props),

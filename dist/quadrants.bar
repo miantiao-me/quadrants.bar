@@ -1,4 +1,4 @@
-<bar protocol-version="0" min-app-version="0.6.0" version="0.1.0" id="quadrants" title="Quadrants"
+<bar protocol-version="0" min-app-version="0.6.0" version="0.1.1" id="quadrants" title="Quadrants"
   description="Sort tasks by importance and urgency on one full-screen page."
   category="productivity" icon="ri:layout-grid-line" open-mode="fullscreen" window-style="frameless"
   placements="menubar" material="solid" refresh="0" keep-alive="true"
@@ -326,16 +326,17 @@ function panelStyle(env, { zh, dark }, focus) {
 		pressed: { background: red + (dark ? "26" : "1f") }
 	};
 	const compact = env.openMode === "flyout" || env.openMode === "dialog";
-	const preferredWidth = compact ? 620 : 1040;
+	const preferredWidth = compact ? 460 : 1040;
 	const preferredHeight = compact ? 520 : 680;
 	const w = env.viewport?.width || preferredWidth;
-	const height = env.viewport?.height || preferredHeight;
+	const titleBar = env.viewport?.titleBar?.height ?? 0;
+	const height = (env.viewport?.height || preferredHeight) - titleBar;
 	const tiny = w < 560;
 	const short = height < 300;
 	const small = w < 860 || height < 545;
 	const frame = tiny ? 5 : Math.round(clamp(Math.min(w, height) * .025, 9, 32));
 	const axisInset = short ? 3 : small ? 8 : Math.round(Math.min(w, height) * .033);
-	const topFrame = env.openMode === "window" ? Math.max(frame, 36 - axisInset) : frame;
+	const topFrame = env.openMode === "window" && !titleBar ? Math.max(frame, 44 - axisInset) : frame;
 	const cellHeight = (height - topFrame - frame) / 2;
 	const rowHeight = short ? 24 : small ? 34 : Math.round(clamp(height * .054, 38, 56));
 	const size = short ? 12 : tiny ? 13 : small ? 14 : Math.round(clamp(w * .0131, 16, 21));
@@ -1011,7 +1012,7 @@ function panel(board, env, host) {
 	const style = panelStyle(env, host, board.focus);
 	board.focus = void 0;
 	const { axes, tr, dark, tool, layout, palette } = style;
-	const { width: w, tiny, short, small, frame, topFrame, axisInset, preferredWidth, preferredHeight } = layout;
+	const { width: w, short, small, frame, topFrame, axisInset, preferredWidth, preferredHeight } = layout;
 	const inWindow = env.openMode === "window" || env.openMode === "fullscreen";
 	const { ink, paper, soft, rule, edge, cut, checkOutline, colors, over, down } = palette;
 	const notice = feedback$1(board, style, host);
@@ -1055,7 +1056,7 @@ function panel(board, env, host) {
 	};
 	function axis(vertical) {
 		const props = {
-			fontSize: short ? 9 : tiny ? 10 : small ? 11 : Math.round(clamp(w * .01, 13, 16)),
+			fontSize: small ? 11 : Math.round(clamp(w * .01, 13, 16)),
 			textColor: soft,
 			fontWeight: 500,
 			shrink: 0
@@ -1073,7 +1074,7 @@ function panel(board, env, host) {
 			ignoreInput: true,
 			alignItems: "center",
 			justify: "center",
-			gap: short ? 2 : small ? 4 : 8,
+			gap: 8,
 			padding: axisInset
 		}, text(axes[vertical ? 2 : 0], props), h("Box", {
 			...line,
