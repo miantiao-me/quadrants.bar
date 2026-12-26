@@ -1,0 +1,19 @@
+<bar protocol-version="0" min-app-version="0.6.0" version="0.1.0" id="quadrants" title="Quadrants"
+  description="Sort tasks by importance and urgency on one full-screen page."
+  category="productivity" icon="ri:layout-grid-line" open-mode="fullscreen" window-style="frameless"
+  placements="menubar" material="solid" refresh="0" keep-alive="true"
+  homepage="https://github.com/miantiao-me/quadrants.bar" license="Apache-2.0">
+  <locale lang="zh-Hans" title="四象限清单" description="在一页全屏清单上，按重要性和紧急程度安排任务。" />
+  <inputs>
+    <input name="shortcut" type="shortcut" label="Show or hide Quadrants" default="CmdOrCtrl+Shift+Space"
+      help="Record another shortcut if this one is taken. Clear it to use only the menu bar.">
+      <locale lang="zh-Hans" label="唤出或收起四象限清单" help="快捷键冲突时可重新录制。清空后仍可从菜单栏打开。" />
+    </input>
+  </inputs>
+  <docs><![CDATA[Press Command+Shift+Space on Mac or Ctrl+Shift+Space on Windows or Linux. Press 1–4 or click blank list space to add a task. Enter saves. Drag a task to move it. Change the shortcut in dashboard settings. Use the center menu to clear completed tasks or restore the last ten batches. Quadrants asks before deleting the oldest batch. Tasks stay on this device.]]>
+    <locale lang="zh-Hans"><![CDATA[按 ⌘⇧空格（Windows 和 Linux 为 Ctrl+Shift+空格）唤出。按 1–4 或点列表留白新建，回车保存，拖动任务可换象限。在看板设置中可更改快捷键。点十字交点可清理已完成任务，逐批恢复最近 10 次清理。永久删除最早一批前会询问确认。任务只保存在本机。]]></locale>
+  </docs>
+  <script apis="app localStorage match-media shortcut"><![CDATA[
+__WORKER__
+]]></script>
+</bar>

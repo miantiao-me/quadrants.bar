@@ -1,0 +1,1339 @@
+<bar protocol-version="0" min-app-version="0.6.0" version="0.1.0" id="quadrants" title="Quadrants"
+  description="Sort tasks by importance and urgency on one full-screen page."
+  category="productivity" icon="ri:layout-grid-line" open-mode="fullscreen" window-style="frameless"
+  placements="menubar" material="solid" refresh="0" keep-alive="true"
+  homepage="https://github.com/miantiao-me/quadrants.bar" license="Apache-2.0">
+  <locale lang="zh-Hans" title="四象限清单" description="在一页全屏清单上，按重要性和紧急程度安排任务。" />
+  <inputs>
+    <input name="shortcut" type="shortcut" label="Show or hide Quadrants" default="CmdOrCtrl+Shift+Space"
+      help="Record another shortcut if this one is taken. Clear it to use only the menu bar.">
+      <locale lang="zh-Hans" label="唤出或收起四象限清单" help="快捷键冲突时可重新录制。清空后仍可从菜单栏打开。" />
+    </input>
+  </inputs>
+  <docs><![CDATA[Press Command+Shift+Space on Mac or Ctrl+Shift+Space on Windows or Linux. Press 1–4 or click blank list space to add a task. Enter saves. Drag a task to move it. Change the shortcut in dashboard settings. Use the center menu to clear completed tasks or restore the last ten batches. Quadrants asks before deleting the oldest batch. Tasks stay on this device.]]>
+    <locale lang="zh-Hans"><![CDATA[按 ⌘⇧空格（Windows 和 Linux 为 Ctrl+Shift+空格）唤出。按 1–4 或点列表留白新建，回车保存，拖动任务可换象限。在看板设置中可更改快捷键。点十字交点可清理已完成任务，逐批恢复最近 10 次清理。永久删除最早一批前会询问确认。任务只保存在本机。]]></locale>
+  </docs>
+  <script apis="app localStorage match-media shortcut"><![CDATA[
+// src/model.ts
+var quadrants = [
+	0,
+	1,
+	2,
+	3
+];
+var storageKey = "quadrants.v1";
+var undoLimit = 10;
+var expires = (task, cutoff) => task.cleared !== void 0 && task.cleared <= cutoff;
+var draftKey = (target) => target.kind === "new" ? "new-" + target.q : "edit-" + target.id;
+var emptyState = () => ({
+	tasks: [],
+	hideDone: false
+});
+function parse(raw) {
+	const data = JSON.parse(raw);
+	const ids = /* @__PURE__ */ new Set();
+	if (!data || !Array.isArray(data.tasks) || typeof data.hideDone !== "boolean") throw Error("Invalid board");
+	for (const t of data.tasks) {
+		if (!t || !Number.isSafeInteger(t.id) || t.id < 1 || ids.has(t.id) || !quadrants.includes(t.q) || typeof t.text !== "string" || !t.text.trim() || typeof t.done !== "boolean" || t.cleared !== void 0 && (!t.done || !Number.isSafeInteger(t.cleared) || t.cleared < 1)) throw Error("Invalid task");
+		ids.add(t.id);
+	}
+	return {
+		tasks: data.tasks,
+		hideDone: data.hideDone
+	};
+}
+var Board = class {
+	saved = emptyState();
+	error;
+	popup;
+	editor;
+	focus;
+	drafts = /* @__PURE__ */ new Map();
+	lastId = 0;
+	storage;
+	constructor(storage) {
+		this.storage = storage;
+		this.load();
+	}
+	get state() {
+		return this.saved;
+	}
+	load() {
+		try {
+			const raw = this.storage.getItem(storageKey);
+			this.saved = raw === null ? emptyState() : parse(raw);
+			this.lastId = this.saved.tasks.reduce((max, t) => Math.max(max, t.id), 0);
+			this.error = void 0;
+		} catch {
+			this.error = "read";
+		}
+	}
+	commit(change) {
+		if (this.error === "read") return false;
+		const next = {
+			...this.saved,
+			...change
+		};
+		const raw = JSON.stringify(next);
+		try {
+			if (raw !== JSON.stringify(this.saved)) this.storage.setItem(storageKey, raw);
+		} catch {
+			this.error = "write";
+			return false;
+		}
+		this.error = void 0;
+		this.saved = next;
+		return true;
+	}
+	setHideDone(hideDone) {
+		if (this.commit({ hideDone })) this.closeEditor();
+	}
+	get visibleTasks() {
+		return this.saved.tasks.filter((task) => !task.cleared && (!this.saved.hideDone || !task.done));
+	}
+	get completedCount() {
+		return this.saved.tasks.filter((task) => task.done && !task.cleared).length;
+	}
+	get lastClearBatch() {
+		return this.saved.tasks.reduce((last, t) => Math.max(last, t.cleared ?? 0), 0);
+	}
+	getTask(id) {
+		return this.saved.tasks.find((t) => t.id === id && !t.cleared);
+	}
+	focusTask(id, q) {
+		const task = id === void 0 ? void 0 : this.getTask(id);
+		this.focus = task && (!this.saved.hideDone || !task.done) ? "title-" + id : "add-" + q;
+	}
+	closeEditor(action = "park") {
+		const editor = this.editor;
+		if (!editor) return false;
+		const original = editor.kind === "task" ? this.getTask(editor.id)?.text : "";
+		const keep = action === "park" && !!editor.value.trim() && editor.value !== original;
+		if (keep) this.drafts.set(draftKey(editor), editor.value);
+		else this.drafts.delete(draftKey(editor));
+		this.editor = void 0;
+		return keep;
+	}
+	edit(target) {
+		if (this.error === "read") return;
+		if (target.kind === "new") this.openEditor({
+			...target,
+			value: ""
+		});
+		else {
+			const task = this.getTask(target.id);
+			if (task) this.openEditor({
+				...target,
+				q: task.q,
+				value: task.text
+			});
+		}
+	}
+	openEditor(editor) {
+		this.closeEditor();
+		this.popup = void 0;
+		this.editor = {
+			...editor,
+			value: this.drafts.get(draftKey(editor)) ?? editor.value
+		};
+		this.focus = "input";
+	}
+	cancelEdit(action) {
+		const editor = this.editor;
+		if (!editor) return false;
+		const kept = this.closeEditor(action);
+		this.focusTask(editor.kind === "task" ? editor.id : void 0, editor.q);
+		if (this.error === "write") this.error = void 0;
+		return kept;
+	}
+	save(value) {
+		const editor = this.editor;
+		const text = value.trim();
+		if (!editor || !text) return;
+		const id = editor.kind === "task" ? editor.id : this.lastId + 1;
+		const tasks = editor.kind === "task" ? this.saved.tasks.map((t) => t.id === id ? {
+			...t,
+			text
+		} : t) : [...this.saved.tasks, {
+			id,
+			q: editor.q,
+			text,
+			done: false
+		}];
+		if (!this.commit({ tasks })) return;
+		this.lastId = Math.max(this.lastId, id);
+		this.drafts.delete(draftKey(editor));
+		this.editor = void 0;
+		this.focusTask(id, editor.q);
+	}
+	toggle(id) {
+		const task = this.getTask(id);
+		if (!task) return;
+		const tasks = this.saved.tasks.map((item) => item === task ? {
+			...item,
+			done: !task.done
+		} : item);
+		if (!this.commit({ tasks })) return;
+		this.closeEditor();
+		this.focusTask(id, task.q);
+	}
+	move(id, q, before) {
+		const task = this.getTask(id);
+		if (!task || before === id) return;
+		if (q === task.q) {
+			const same = this.visibleTasks.filter((t) => t.q === q);
+			if (same[same.indexOf(task) + 1]?.id === before) return;
+		}
+		const tasks = this.saved.tasks.filter((t) => t !== task);
+		const target = tasks.findIndex((item) => item.q === q && item.id === before && !item.cleared);
+		tasks.splice(target < 0 ? tasks.findLastIndex((item) => item.q === q) + 1 : target, 0, {
+			...task,
+			q
+		});
+		if (!this.commit({ tasks })) return;
+		this.closeEditor();
+		this.popup = void 0;
+		this.focusTask(id, q);
+	}
+	confirmDelete(id) {
+		if (this.popup?.kind !== "delete" || this.popup.id !== id) return;
+		const t = this.getTask(id);
+		if (!t || !this.commit({ tasks: this.saved.tasks.filter((x) => x !== t) })) return;
+		this.drafts.delete(draftKey({
+			kind: "task",
+			id
+		}));
+		this.popup = void 0;
+		this.focusTask(void 0, t.q);
+	}
+	get clearHistoryLoss() {
+		const cutoff = this.lastClearBatch + 1 - undoLimit;
+		return this.saved.tasks.filter((task) => expires(task, cutoff)).length;
+	}
+	clearCompleted(confirmation) {
+		const count = this.completedCount;
+		if (!count) return 0;
+		const batch = this.lastClearBatch + 1;
+		const retained = this.saved.tasks.filter((task) => !expires(task, batch - undoLimit));
+		const discard = this.saved.tasks.length - retained.length;
+		if (discard && (this.popup !== confirmation || confirmation?.discard !== discard)) return 0;
+		const tasks = retained.map((task) => task.done && !task.cleared ? {
+			...task,
+			cleared: batch
+		} : task);
+		if (!this.commit({ tasks })) return 0;
+		this.closeEditor();
+		return count;
+	}
+	undoClear() {
+		const batch = this.lastClearBatch;
+		if (!batch) return false;
+		const tasks = this.saved.tasks.map((t) => t.cleared === batch ? {
+			...t,
+			cleared: void 0
+		} : t);
+		return this.commit({ tasks });
+	}
+};
+// src/view/ui.ts
+function h(type, props, ...children) {
+	return {
+		type,
+		props,
+		children: children.filter((child) => !!child)
+	};
+}
+var text = (text, props = {}) => h("Text", {
+	text,
+	singleLine: true,
+	...props
+});
+var icon = (name, size) => h("Icon", {
+	name: "ri:" + name,
+	width: size,
+	height: size,
+	fontSize: size,
+	shrink: 0
+});
+var layer = {
+	absolute: true,
+	top: 0,
+	left: 0,
+	bottom: 0,
+	right: 0
+};
+var center = {
+	alignItems: "center",
+	justify: "center"
+};
+var accents = [
+	"#ce5942",
+	"#397768",
+	"#bb812c",
+	"#62799a"
+];
+var lightInk = [
+	"#ae3c28",
+	"#246755",
+	"#89590f",
+	"#445d83"
+];
+var darkInk = [
+	"#ff9d87",
+	"#95d8c5",
+	"#e7ba72",
+	"#b5c9eb"
+];
+var clamp = (n, min, max) => Math.max(min, Math.min(n, max));
+function panelStyle(env, { zh, dark }, focus) {
+	const tr = (en, cn) => zh ? cn : en;
+	const names = zh ? [
+		"先做",
+		"计划",
+		"委派",
+		"搁置"
+	] : [
+		"Do now",
+		"Plan",
+		"Delegate",
+		"Defer"
+	];
+	const axes = zh ? [
+		"紧急",
+		"不紧急",
+		"重要",
+		"不重要"
+	] : [
+		"Urgent",
+		"Not urgent",
+		"Important",
+		"Not important"
+	];
+	const ink = dark ? "#f7f3ea" : "#302e2b";
+	const soft = dark ? "#c1bbaf" : "#6c655b";
+	const paper = dark ? "#393834" : "#fffef9";
+	const edge = dark ? "#32312e" : "#f8f5ed";
+	const cut = dark ? "#ffffff30" : "#49371638";
+	const rule = dark ? "#a59d90" : "#938979";
+	const checkOutline = dark ? "#d4ccbd" : "#766d60";
+	const over = dark ? "#ffffff14" : "#66522d10";
+	const down = dark ? "#ffffff27" : "#60481a22";
+	const colors = dark ? darkInk : lightInk;
+	const red = colors[0];
+	const danger = {
+		background: red + (dark ? "1a" : "14"),
+		hover: { background: red + (dark ? "20" : "19") },
+		pressed: { background: red + (dark ? "26" : "1f") }
+	};
+	const compact = env.openMode === "flyout" || env.openMode === "dialog";
+	const preferredWidth = compact ? 620 : 1040;
+	const preferredHeight = compact ? 520 : 680;
+	const w = env.viewport?.width || preferredWidth;
+	const height = env.viewport?.height || preferredHeight;
+	const tiny = w < 560;
+	const short = height < 300;
+	const small = w < 860 || height < 545;
+	const frame = tiny ? 5 : Math.round(clamp(Math.min(w, height) * .025, 9, 32));
+	const axisInset = short ? 3 : small ? 8 : Math.round(Math.min(w, height) * .033);
+	const topFrame = env.openMode === "window" ? Math.max(frame, 36 - axisInset) : frame;
+	const cellHeight = (height - topFrame - frame) / 2;
+	const rowHeight = short ? 24 : small ? 34 : Math.round(clamp(height * .054, 38, 56));
+	const size = short ? 12 : tiny ? 13 : small ? 14 : Math.round(clamp(w * .0131, 16, 21));
+	const head = short ? 18 : small ? 29 : Math.round(clamp(w * .027, 33, 44));
+	const buttonSize = short ? 20 : tiny ? 22 : small ? 26 : 30;
+	const rowInset = tiny ? 2 : small ? 4 : 6;
+	const scrollbarStyle = {
+		trackWidth: 8,
+		thumbWidth: 4,
+		minLength: 16,
+		thumb: checkOutline,
+		hover: soft,
+		active: ink
+	};
+	const focused = (key) => focus === key ? {
+		focus: true,
+		scrollIntoView: true
+	} : {};
+	function button(key, label, run, content, props = {}) {
+		return h("ButtonBase", {
+			key,
+			label,
+			onClick: run,
+			focusRingColor: red,
+			background: "transparent",
+			textColor: ink,
+			cursor: "pointer",
+			radius: 6,
+			...props.disabled ? {} : {
+				hover: { background: over },
+				pressed: { background: down }
+			},
+			...focused(key),
+			...props
+		}, content);
+	}
+	function tool(key, label, glyph, run, props = {}) {
+		return button(key, label, run, icon(glyph, tiny ? 15 : 18), {
+			...short ? {} : { tooltip: label },
+			width: buttonSize,
+			height: buttonSize,
+			shrink: 0,
+			textColor: soft,
+			...center,
+			...props
+		});
+	}
+	return {
+		tr,
+		names,
+		axes,
+		dark,
+		focused,
+		button,
+		tool,
+		scrollbarStyle,
+		danger,
+		palette: {
+			ink,
+			soft,
+			paper,
+			edge,
+			cut,
+			rule,
+			checkOutline,
+			over,
+			down,
+			colors
+		},
+		layout: {
+			width: w,
+			height,
+			tiny,
+			short,
+			small,
+			preferredWidth,
+			preferredHeight,
+			frame,
+			topFrame,
+			cellHeight,
+			axisInset,
+			rowHeight,
+			fontSize: size,
+			headingHeight: head,
+			feedbackHeight: short ? 22 : 38,
+			buttonSize,
+			rowInset
+		}
+	};
+}
+// src/view/confirmation.ts
+function confirmationDialog({ clearing, detail, dismiss, confirm }, { layout: { width, short }, palette: { ink, paper, edge, over, down, colors, soft }, dark, tr, button }) {
+	const panelWidth = Math.min(332, width - 20);
+	const compact = short || panelWidth < 332;
+	const title = clearing ? tr("Clear completed tasks?", "清理已完成任务？") : tr("Delete task?", "删除任务？");
+	const cancel = tr("Cancel", "取消");
+	const action = clearing ? tr("Clear and delete", "清理并删除") : tr("Delete", "删除");
+	const red = colors[0];
+	const actionStyle = {
+		...center,
+		height: compact ? 28 : 34,
+		radius: 8,
+		shadow: {
+			x: 0,
+			y: 1,
+			blur: 2,
+			color: dark ? "#0000004d" : "#36210d20"
+		}
+	};
+	return h("DialogBase", {
+		key: clearing ? "dialog-clear" : "dialog-delete",
+		open: true,
+		onOpenChange: (open) => {
+			if (!open) dismiss();
+		}
+	}, h("Part", {
+		name: "backdrop",
+		background: dark ? "#100e0c99" : "#33251142"
+	}), h("Part", {
+		name: "panel",
+		role: "alertDialog",
+		label: title,
+		width: panelWidth,
+		padding: compact ? 10 : 16,
+		gap: compact ? 8 : 12,
+		radius: compact ? 12 : 16,
+		background: paper,
+		linearGradient: {
+			angle: 125,
+			from: paper,
+			to: edge
+		},
+		textColor: ink,
+		shadow: {
+			x: 0,
+			y: 8,
+			blur: 26,
+			color: dark ? "#00000070" : "#36210d35"
+		}
+	}, h("Row", {
+		alignItems: "center",
+		gap: compact ? 8 : 12,
+		fillWidth: true
+	}, h("Box", {
+		...center,
+		width: compact ? 24 : 32,
+		height: compact ? 24 : 32,
+		radius: compact ? 6 : 8,
+		textColor: red,
+		background: red + "16"
+	}, icon(clearing ? "eraser-line" : "delete-bin-line", compact ? 15 : 19)), text(title, {
+		fontFamily: "serif",
+		fontSize: compact ? 14 : 18,
+		fontWeight: 700
+	})), h("Box", {
+		fillWidth: true,
+		background: over,
+		radius: compact ? 6 : 8,
+		padding: compact ? [5, 8] : [10, 12],
+		insetShadow: {
+			x: 0,
+			y: 1,
+			blur: 2,
+			color: dark ? "#00000036" : "#34230e13"
+		}
+	}, text(detail, {
+		singleLine: false,
+		wrap: true,
+		maxLines: compact ? 3 : 4,
+		ellipsis: "…",
+		tooltipTruncated: true,
+		fontSize: compact ? 12 : 14,
+		textColor: ink
+	})), h("Row", {
+		fillWidth: true,
+		gap: compact ? 8 : 12
+	}, button("keep", cancel, dismiss, text(cancel, {
+		fontSize: 13,
+		fontWeight: 550
+	}), {
+		...actionStyle,
+		grow: 1,
+		width: 0,
+		autoFocus: true,
+		background: dark ? "#494741" : paper,
+		focusRingColor: soft,
+		hover: { background: dark ? "#56534c" : "#f3efe5" },
+		pressed: { background: down }
+	}), button(clearing ? "confirm-clear" : "confirm", action, confirm, text(action, {
+		textColor: "#fffaf5",
+		fontSize: compact ? 12 : 13,
+		fontWeight: 600
+	}), {
+		...actionStyle,
+		grow: compact && clearing ? 1.6 : 1,
+		width: 0,
+		autoFocus: false,
+		background: "#ad402e",
+		hover: { background: "#bd4934" },
+		pressed: { background: "#913221" }
+	}))));
+}
+// src/view/overlays.ts
+function undoClear(board, message) {
+	if (board.undoClear()) {
+		board.focus = "options";
+		message({ kind: "restored" });
+	}
+}
+function finishCleanup(board, message, close, confirmation) {
+	const count = board.clearCompleted(confirmation);
+	close();
+	if (count) message({
+		kind: "cleared",
+		count
+	});
+}
+function confirmation(board, decision, style, host, closeMenu) {
+	const clearing = decision.kind === "clear";
+	const task = clearing ? void 0 : board.getTask(decision.id);
+	const { tr } = style;
+	const detail = clearing ? tr(decision.discard === 1 ? "The oldest cleared task will be deleted permanently." : `The oldest ${decision.discard} cleared tasks will be deleted permanently.`, `最早清理的 ${decision.discard} 项任务将永久删除。`) : task?.text;
+	if (detail === void 0) return;
+	const dismiss = () => {
+		if (board.popup === decision) closeMenu();
+	};
+	const confirm = () => {
+		if (board.popup !== decision) return;
+		if (decision.kind === "clear") finishCleanup(board, host.message, closeMenu, decision);
+		else {
+			board.confirmDelete(decision.id);
+			dismiss();
+		}
+	};
+	return confirmationDialog({
+		clearing,
+		detail,
+		dismiss,
+		confirm
+	}, style);
+}
+function quadrantMark(target, { colors, cut }) {
+	return h("Box", {
+		width: 16,
+		height: 16,
+		shrink: 0
+	}, ...quadrants.map((q) => h("Box", {
+		absolute: true,
+		top: q < 2 ? 1 : 9,
+		left: q % 2 ? 9 : 1,
+		width: 6,
+		height: 6,
+		radius: 1.5,
+		background: q === target ? colors[q] : cut
+	})));
+}
+function popup(board, menu, env, style, host, { edit, showMenu, closeMenu }) {
+	if (menu.kind === "clear" || menu.kind === "delete") return confirmation(board, menu, style, host, closeMenu);
+	const { layout: { width: w, height, short, rowHeight, buttonSize }, palette: { ink, soft, paper, edge, over, cut, colors }, danger, names, scrollbarStyle, tr, button } = style;
+	const anchor = menu.kind === "options" ? "options" : "more-" + menu.id;
+	const list = [];
+	const itemHeight = short ? 24 : 32;
+	const item = (key, label, run, glyph) => {
+		const destructive = key === "delete";
+		const caption = text(label, {
+			textColor: destructive ? colors[0] : ink,
+			fontSize: short ? 12 : 13,
+			ellipsis: "…",
+			tooltipTruncated: true
+		});
+		list.push(button(key, label, () => {
+			if (board.popup === menu) return run();
+		}, h("Row", {
+			alignItems: "center",
+			gap: 8,
+			textColor: destructive ? colors[0] : soft
+		}, typeof glyph === "string" ? icon(glyph, 16) : glyph, caption), {
+			height: itemHeight,
+			fillWidth: true,
+			autoFocus: !list.length,
+			...destructive && {
+				hover: danger.hover,
+				pressed: danger.pressed
+			},
+			justify: "start",
+			alignItems: "center",
+			padding: [0, 10],
+			focusRingColor: destructive ? colors[0] : soft,
+			focusVisible: { background: destructive ? danger.background : over }
+		}));
+	};
+	const closingItem = (key, label, run, glyph) => item(key, label, () => {
+		closeMenu();
+		return run();
+	}, glyph);
+	if (menu.kind === "options") {
+		if (env.openMode === "window" || env.openMode === "fullscreen") closingItem("fullscreen", host.full ? tr("Exit full screen", "退出全屏") : tr("Full screen", "全屏"), host.toggleFull, host.full ? "fullscreen-exit-line" : "fullscreen-line");
+		closingItem("filter", board.state.hideDone ? tr("Show completed", "显示已完成") : tr("Hide completed", "隐藏已完成"), () => board.setHideDone(!board.state.hideDone), board.state.hideDone ? "eye-line" : "eye-off-line");
+		if (board.completedCount > 0) item("clear", tr("Clear completed", "清理已完成"), () => {
+			const discard = board.clearHistoryLoss;
+			if (discard) showMenu({
+				kind: "clear",
+				discard
+			});
+			else finishCleanup(board, host.message, closeMenu);
+		}, "eraser-line");
+		if (board.lastClearBatch) closingItem("undo", tr("Undo clear", "撤销清理"), () => undoClear(board, host.message), "arrow-go-back-line");
+	} else {
+		const task = board.getTask(menu.id);
+		if (!task) return;
+		closingItem("rename", tr("Edit task", "编辑任务"), () => edit({
+			kind: "task",
+			id: menu.id
+		}), "edit-line");
+		quadrants.forEach((q) => {
+			if (q !== task.q) closingItem("move-" + q, tr("Move to ", "移到") + names[q], () => board.move(task.id, q), quadrantMark(q, style.palette));
+		});
+		list.push(h("Box", {
+			height: 1,
+			background: cut,
+			margin: [4, 10],
+			ignoreInput: true
+		}));
+		item("delete", tr("Delete…", "删除…"), () => showMenu({
+			kind: "delete",
+			id: menu.id
+		}), "delete-bin-line");
+	}
+	const room = Math.max(2, Math.floor((height / 2 - 43) / itemHeight)) * itemHeight;
+	const atCenter = menu.kind === "options";
+	const items = h("Column", { fillWidth: true }, ...list);
+	return h("PopoverBase", {
+		key: "menu-" + menu.kind,
+		anchor,
+		placement: {
+			side: "bottom",
+			align: atCenter ? "center" : "end",
+			offset: 6 + (atCenter ? 0 : (rowHeight - buttonSize) / 2)
+		},
+		open: true,
+		shortcuts: { Escape: closeMenu },
+		onOpenChange: (open) => {
+			if (!open && board.popup === menu) closeMenu();
+		}
+	}, h("Part", {
+		name: "panel",
+		width: Math.min(host.zh ? 136 : 176, w - 20),
+		padding: 6,
+		radius: 12,
+		background: paper,
+		linearGradient: {
+			angle: 125,
+			from: paper,
+			to: edge
+		},
+		shadow: {
+			x: 0,
+			y: 4,
+			blur: 14,
+			color: host.dark ? "#00000066" : "#37250f30"
+		}
+	}, list.length * itemHeight > room ? h("Scroll", {
+		height: room,
+		fillWidth: true,
+		scrollbarStyle,
+		padding: [
+			0,
+			scrollbarStyle.trackWidth,
+			0,
+			0
+		]
+	}, items) : items));
+}
+function feedback$1(board, { layout: { width: w, frame, short, feedbackHeight }, palette: { ink, paper }, tr, button }, host) {
+	const notice = host.feedback;
+	let action;
+	let label = "";
+	const feedbackButton = (key, label, run, bold = true) => button(key, label, run, text(label, {
+		textColor: paper,
+		...bold && { fontWeight: 650 }
+	}), {
+		height: short ? 18 : 26,
+		alignItems: "center",
+		justify: "center",
+		padding: [0, short ? 6 : 10],
+		background: paper + "1f",
+		hover: { background: paper + "30" },
+		pressed: { background: paper + "42" },
+		focusRingColor: paper
+	});
+	if (board.error) {
+		label = board.error === "read" ? tr("Could not load tasks", "无法读取任务") : tr("Could not save. Try again.", "保存失败，请重试");
+		action = board.error === "read" ? feedbackButton("retry", tr("Retry", "重试"), () => board.load(), false) : feedbackButton("retry", tr("OK", "知道了"), () => {
+			board.error = void 0;
+		}, false);
+	} else if (notice?.kind === "cleared") {
+		label = tr("Cleared " + notice.count + (notice.count === 1 ? " task" : " tasks"), "已清理 " + notice.count + " 项");
+		action = feedbackButton("restore", tr("Undo", "撤销"), () => undoClear(board, host.message));
+	} else if (notice?.kind === "restored") label = tr("Restored", "已恢复");
+	else if (notice?.kind === "draft") label = tr("Draft kept", "已保留草稿");
+	else if (notice?.kind === "window") label = tr("Window action unavailable", "窗口操作暂不可用");
+	else if (host.shortcutError) {
+		label = tr("Shortcut unavailable", "快捷键不可用");
+		action = feedbackButton("settings", tr("Settings", "设置"), host.settings);
+	}
+	const padding = short ? 6 : 12;
+	const endInset = action ? short ? 2 : 6 : padding;
+	return label ? h("Row", {
+		absolute: true,
+		left: frame,
+		bottom: frame,
+		height: feedbackHeight,
+		maxWidth: w - 2 * frame,
+		alignItems: "center",
+		padding: [
+			0,
+			endInset,
+			0,
+			padding
+		],
+		gap: short ? 4 : 8,
+		radius: 8,
+		background: ink,
+		textColor: paper,
+		fontSize: short ? 11 : 13
+	}, text(label, {
+		textColor: paper,
+		shrink: 1,
+		tooltipTruncated: true
+	}), action) : void 0;
+}
+// src/view/tasks.ts
+function quadrantList(board, q, tasks, { layout, palette, dark, names, tr, button, tool, focused, scrollbarStyle }, { edit, parkDraft, navigate, showMenu }) {
+	const { width: w, height, tiny, short, small, cellHeight, rowHeight, fontSize: size, headingHeight: head, buttonSize, rowInset } = layout;
+	const { ink, paper, colors, over, soft, checkOutline } = palette;
+	const box = small ? 16 : 19;
+	const checkInset = Math.round((buttonSize - box) / 2);
+	const controlHeight = short ? 20 : rowHeight - 6;
+	const addTask = () => edit({
+		kind: "new",
+		q
+	});
+	const rowLayout = {
+		fillWidth: true,
+		alignItems: "center",
+		height: rowHeight,
+		shrink: 0,
+		gap: tiny ? 1 : 4,
+		padding: [0, rowInset],
+		radius: tiny ? 5 : 8
+	};
+	function blank(key, fill) {
+		return h("Box", {
+			key,
+			...fill,
+			cursor: "pointer",
+			onClick: addTask
+		});
+	}
+	function input(editor) {
+		const save = (value) => {
+			if (editor !== board.editor) return;
+			if (typeof value === "string") editor.value = value;
+			board.save(editor.value);
+		};
+		const label = editor.kind === "task" ? tr("Edit task", "编辑任务") : tr("Add to ", "添加到") + names[q];
+		const valid = !!editor.value.trim();
+		return h("Row", {
+			key: "edit-" + q,
+			...rowLayout,
+			background: over
+		}, h("TextInputBase", {
+			key: "input",
+			label,
+			placeholder: tr("Task", "任务"),
+			value: editor.value,
+			maxLength: 260,
+			autoFocus: true,
+			...focused("input"),
+			grow: 1,
+			minWidth: 0,
+			height: controlHeight,
+			padding: [0, checkInset],
+			fontSize: size,
+			textColor: ink,
+			background: "transparent",
+			placeholderColor: soft,
+			caretColor: colors[q],
+			selectionColor: accents[q] + "58",
+			focusRingColor: colors[q],
+			onChange: (value) => {
+				if (board.editor === editor) editor.value = value;
+			},
+			onSubmit: save,
+			shortcuts: { Escape: parkDraft }
+		}), tool("cancel", tr("Cancel", "取消"), "close-line", () => {
+			if (editor === board.editor) board.cancelEdit("discard");
+		}), tool("save", tr("Save", "保存"), "check-line", () => save(), valid ? {
+			background: colors[q],
+			textColor: paper,
+			hover: { opacity: .94 },
+			pressed: { opacity: .88 }
+		} : {
+			disabled: true,
+			dimDisabled: false,
+			disabledStyle: { opacity: .45 }
+		}));
+	}
+	function dropTask(before) {
+		return (ev) => {
+			if (ev.kind === "local" && typeof ev.value?.id === "number") board.move(ev.value.id, q, before);
+		};
+	}
+	function row(t) {
+		const { id, done, text: title } = t;
+		const key = "title-" + id;
+		const toggle = () => board.toggle(id);
+		const menu = () => showMenu({
+			kind: "task",
+			id
+		});
+		const editTask = () => edit({
+			kind: "task",
+			id
+		});
+		const shortcuts = {
+			Space: toggle,
+			F2: editTask,
+			Up: () => navigate(id, -1),
+			Down: () => navigate(id, 1)
+		};
+		for (const to of quadrants) shortcuts["Alt+" + (to + 1)] = () => {
+			if (q !== to) board.move(id, to);
+		};
+		const check = button("check-" + id, (done ? tr("Reopen ", "恢复") : tr("Complete ", "完成")) + title, toggle, h("Box", {
+			...center,
+			width: box,
+			height: box,
+			radius: 5,
+			...!done && { border: [1, checkOutline] },
+			background: done ? accents[q] : over,
+			textColor: "#ffffff",
+			insetShadow: {
+				x: 0,
+				y: 1,
+				blur: 2,
+				color: "#28180319"
+			}
+		}, done && icon("check-line", box - 2)), {
+			role: "checkbox",
+			checked: done,
+			width: buttonSize,
+			height: controlHeight,
+			...center,
+			focusRingColor: colors[q],
+			shrink: 0
+		});
+		return h("Row", {
+			key: "task-" + id,
+			...rowLayout,
+			group: true,
+			onRightClick: menu,
+			onDrop: dropTask(id),
+			hover: { background: over },
+			focusWithin: { background: over }
+		}, check, button(key, title, editTask, text(title, {
+			fontSize: size,
+			ellipsis: "…",
+			tooltipTruncated: true,
+			...done ? { tw: "line-through" } : {}
+		}), {
+			minWidth: 0,
+			shrink: 1,
+			height: controlHeight,
+			justify: "center",
+			textColor: done ? soft : ink,
+			hover: { textColor: ink },
+			pressed: { textColor: colors[q] },
+			focusRingColor: colors[q],
+			drag: { id },
+			shortcuts: board.editor ? {} : shortcuts,
+			cursor: "text",
+			padding: [0, 2]
+		}), blank("space-" + id, {
+			grow: 1,
+			minWidth: 0,
+			height: rowHeight
+		}), tool("more-" + id, tr("Actions for ", "更多操作，") + title, "more-line", menu, {
+			opacity: board.popup && "id" in board.popup && board.popup.id === id ? 1 : 0,
+			groupHover: { opacity: 1 },
+			groupFocusWithin: { opacity: 1 },
+			focusVisible: { opacity: 1 }
+		}));
+	}
+	const editor = board.editor?.q === q ? board.editor : void 0;
+	const adding = editor?.kind === "new";
+	const innerInset = clamp(Math.floor(cellHeight - 15 - head - rowHeight), 1, 14);
+	const top = short ? q < 2 ? 14 : innerInset : small ? Math.round(clamp(height * .05, 15, 32)) : Math.round(height * .07);
+	const bottom = short ? q < 2 ? innerInset : 14 : small ? 16 : Math.round(height * .04);
+	const pad = short || tiny ? 11 : Math.round(w * (small ? .04 : .07));
+	const gap = short ? 1 : small ? 6 : Math.round(clamp(height * .017, 9, 19));
+	const free = Math.max(0, Math.floor(cellHeight - top - bottom - head - gap)) - (tasks.length + Number(adding)) * rowHeight;
+	const title = h("Box", { justify: "center" }, h("Box", {
+		absolute: true,
+		left: -2,
+		right: -2,
+		bottom: 1,
+		height: short ? 4 : small ? 6 : 9,
+		background: accents[q] + (dark ? "92" : "4a"),
+		transform: { rotate: -2 },
+		ignoreInput: true
+	}), text(names[q], {
+		fontFamily: "serif",
+		fontWeight: 700,
+		fontSize: short || w < 280 ? 13 : tiny ? 16 : small ? 19 : Math.round(clamp(w * .019, 22, 32)),
+		textColor: ink
+	}));
+	const label = tr("Add to ", "添加到") + names[q] + " (" + (q + 1) + ")";
+	return h("Column", {
+		key: "quadrant-" + q,
+		group: true,
+		minWidth: 0,
+		minHeight: 0,
+		fill: true,
+		padding: [
+			top,
+			pad - scrollbarStyle.trackWidth,
+			bottom,
+			pad
+		],
+		onDrop: dropTask(),
+		gap
+	}, h("Row", {
+		fillWidth: true,
+		alignItems: "center",
+		height: head,
+		padding: [
+			0,
+			0,
+			0,
+			rowInset + checkInset
+		],
+		shrink: 0,
+		gap: tiny ? 4 : 12
+	}, title, tool("add-" + q, label, "add-line", addTask, {
+		focusRingColor: colors[q],
+		height: Math.min(buttonSize, head),
+		keyShortcuts: String(q + 1),
+		opacity: tasks.length ? 0 : 1,
+		groupHover: { opacity: 1 },
+		groupFocusWithin: { opacity: 1 },
+		focusVisible: { opacity: 1 }
+	})), h("Scroll", {
+		key: "list-" + q,
+		grow: 1,
+		minHeight: 0,
+		fillWidth: true,
+		scrollbarStyle,
+		padding: [
+			0,
+			scrollbarStyle.trackWidth,
+			0,
+			0
+		]
+	}, h("Column", { fillWidth: true }, ...tasks.map((t) => editor?.kind === "task" && editor.id === t.id ? input(editor) : row(t)), adding && input(editor), free > 0 && blank("blank-" + q, {
+		fillWidth: true,
+		height: free,
+		shrink: 0
+	}))));
+}
+// src/view.ts
+function panel(board, env, host) {
+	const style = panelStyle(env, host, board.focus);
+	board.focus = void 0;
+	const { axes, tr, dark, tool, layout, palette } = style;
+	const { width: w, tiny, short, small, frame, topFrame, axisInset, preferredWidth, preferredHeight } = layout;
+	const inWindow = env.openMode === "window" || env.openMode === "fullscreen";
+	const { ink, paper, soft, rule, edge, cut, checkOutline, colors, over, down } = palette;
+	const notice = feedback$1(board, style, host);
+	const footer = notice ? layout.feedbackHeight + (short ? 2 : 8) : 0;
+	const lists = {
+		...style,
+		layout: {
+			...layout,
+			cellHeight: layout.cellHeight - footer / 2
+		}
+	};
+	const groups = quadrants.map(() => []);
+	for (const task of board.visibleTasks) groups[task.q].push(task);
+	const ordered = groups.flat();
+	function navigate(id, delta) {
+		const i = id === void 0 ? -1 : ordered.findIndex((task) => task.id === id);
+		const next = ordered[clamp(i + delta, 0, ordered.length - 1)];
+		if (next) board.focus = "title-" + next.id;
+	}
+	function showMenu(popup) {
+		board.popup = popup;
+		host.message();
+	}
+	function closeMenu() {
+		board.focus = board.popup && "id" in board.popup ? "more-" + board.popup.id : "options";
+		showMenu();
+	}
+	function edit(target) {
+		host.message();
+		board.edit(target);
+	}
+	function parkDraft() {
+		if (board.cancelEdit("park")) host.message({ kind: "draft" });
+	}
+	const commands = {
+		edit,
+		parkDraft,
+		navigate,
+		showMenu,
+		closeMenu
+	};
+	function axis(vertical) {
+		const props = {
+			fontSize: short ? 9 : tiny ? 10 : small ? 11 : Math.round(clamp(w * .01, 13, 16)),
+			textColor: soft,
+			fontWeight: 500,
+			shrink: 0
+		};
+		const line = vertical ? {
+			width: 1,
+			grow: 1
+		} : {
+			height: 1,
+			grow: 1
+		};
+		const arrow = vertical ? "arrow-up-s-line" : "arrow-left-s-line";
+		return h(vertical ? "Column" : "Row", {
+			...layer,
+			ignoreInput: true,
+			alignItems: "center",
+			justify: "center",
+			gap: short ? 2 : small ? 4 : 8,
+			padding: axisInset
+		}, text(axes[vertical ? 2 : 0], props), h("Box", {
+			...line,
+			background: rule
+		}, h("Box", {
+			absolute: true,
+			top: -7,
+			left: -7,
+			textColor: soft
+		}, icon(arrow, 15))), text(axes[vertical ? 3 : 1], props));
+	}
+	const shortcuts = { Escape: () => {
+		if (board.popup) closeMenu();
+		else if (board.editor) parkDraft();
+		else return host.close();
+	} };
+	if (!board.editor && !board.popup) {
+		for (const q of quadrants) shortcuts[String(q + 1)] = () => edit({
+			kind: "new",
+			q
+		});
+		shortcuts.Down = () => navigate(void 0, 1);
+		shortcuts.Up = () => navigate(void 0, -1);
+	}
+	const tracks = [{
+		fr: 1,
+		min: 0
+	}, {
+		fr: 1,
+		min: 0
+	}];
+	const diameter = short ? 22 : small ? 30 : 36;
+	return h("Themed", {
+		preferredWidth,
+		preferredHeight,
+		...inWindow && env.viewport && { height: env.viewport.height },
+		theme: dark ? "dark" : "light",
+		themeColors: {
+			background: paper,
+			surface: paper,
+			surfaceHover: over,
+			surfacePressed: down,
+			border: cut,
+			text: ink,
+			textMuted: soft,
+			accent: colors[0],
+			accentText: paper,
+			focus: colors[0],
+			scrollbar: checkOutline
+		},
+		fill: true,
+		minWidth: 0,
+		minHeight: 0,
+		background: dark ? "#242321" : "#dedbd3",
+		textColor: ink
+	}, h("Column", {
+		key: "quadrants",
+		fill: true,
+		minHeight: 0,
+		focusable: true,
+		autoFocus: !board.editor && !board.popup,
+		focusRing: false,
+		safeArea: true,
+		shortcuts,
+		padding: [
+			topFrame,
+			frame,
+			frame + footer,
+			frame
+		]
+	}, h("Box", {
+		fill: true,
+		minHeight: 0,
+		radius: 6,
+		background: paper,
+		linearGradient: {
+			angle: 125,
+			from: paper,
+			to: edge
+		},
+		shadow: {
+			x: 0,
+			y: 3,
+			blur: 10,
+			color: "#281c0a25"
+		}
+	}, h("Grid", {
+		fill: true,
+		minWidth: 0,
+		minHeight: 0,
+		columnTracks: tracks,
+		rowTracks: tracks
+	}, ...quadrants.map((q) => quadrantList(board, q, groups[q], lists, commands))), axis(false), axis(true), tool("options", tr("View options", "显示选项"), "more-line", () => showMenu({ kind: "options" }), {
+		absolute: true,
+		top: "50%",
+		left: "50%",
+		transform: { translate: [-diameter / 2, -diameter / 2] },
+		width: diameter,
+		height: diameter,
+		radius: diameter / 2,
+		background: paper,
+		hover: { background: dark ? "#494741" : "#f3efe5" },
+		pressed: { background: dark ? "#535049" : "#ebe5d9" },
+		shadow: {
+			x: 0,
+			y: 2,
+			blur: 6,
+			color: dark ? "#00000066" : "#24150038"
+		}
+	}), board.popup && popup(board, board.popup, env, style, host, commands)), notice, env.openMode === "window" && h("Box", {
+		absolute: true,
+		top: 0,
+		left: 0,
+		right: 0,
+		height: topFrame,
+		dragWindow: true,
+		cursor: "grab"
+	})));
+}
+// src/index.ts
+var isChinese = (locale) => typeof locale === "string" && /^zh(?:$|[-_](?:hans|cn|sg)(?:[-_.]|$))/i.test(locale);
+var chinese = typeof navigator !== "undefined" && isChinese(navigator.languages?.[0] || navigator.language);
+var media = typeof matchMedia === "function" ? matchMedia("(prefers-color-scheme: dark)") : void 0;
+var invalidate = () => $metrix.invalidate();
+var board;
+var shortcut = { kind: "off" };
+var shortcutWork = Promise.resolve();
+var fullScreen;
+var feedback;
+var feedbackTimer;
+function message(next) {
+	clearTimeout(feedbackTimer);
+	feedback = next;
+	if (next) feedbackTimer = setTimeout(() => {
+		feedback = void 0;
+		invalidate();
+	}, next.kind === "cleared" ? 5e3 : 2500);
+}
+async function refreshLocale() {
+	try {
+		if (!await $metrix.caniuse("app.locale")) return;
+		const next = isChinese(await $metrix.system("app.locale"));
+		if (shortcut.kind !== "stopped" && next !== chinese) {
+			chinese = next;
+			invalidate();
+		}
+	} catch {}
+}
+function setShortcut(next) {
+	const apply = async () => {
+		if (shortcut.kind === "stopped") return;
+		if (shortcut.kind === "bound") {
+			if (next.kind === "bound" && shortcut.accelerator === next.accelerator) return;
+			await $metrix.unregisterShortcut(shortcut.accelerator);
+		}
+		if (next.kind !== "bound") {
+			shortcut = next;
+			return;
+		}
+		shortcut = { kind: "off" };
+		try {
+			await $metrix.registerShortcut(next.accelerator);
+			shortcut = next;
+		} catch {
+			shortcut = { kind: "unavailable" };
+		}
+	};
+	shortcutWork = shortcutWork.then(apply, apply);
+	return shortcutWork;
+}
+function bindShortcut(accelerator) {
+	return setShortcut(accelerator ? {
+		kind: "bound",
+		accelerator
+	} : { kind: "off" });
+}
+async function scheduled(env) {
+	const value = env.inputs?.shortcut;
+	const accelerator = typeof value === "string" ? value.trim() : "";
+	if (env.phase === "preflight") {
+		shortcut = {
+			kind: "preflight",
+			accelerator
+		};
+		await refreshLocale();
+		return;
+	}
+	await Promise.all([bindShortcut(accelerator), refreshLocale()]);
+}
+async function windowAction(run) {
+	try {
+		await run();
+	} catch {
+		message({ kind: "window" });
+	}
+}
+async function event(name, payload = {}) {
+	switch (name) {
+		case "shortcut":
+			if (shortcut.kind !== "bound" || payload.accelerator && payload.accelerator !== shortcut.accelerator) return;
+			return windowAction(async () => {
+				const state = await $metrix.panel.state();
+				if (state.open && state.fullScreen) await $metrix.panel.close();
+				else await $metrix.panel.open();
+			});
+		case "panel":
+			fullScreen = payload.open === false ? void 0 : payload.fullScreen;
+			return;
+		case "lifecycle": switch (payload.type) {
+			case "start":
+				media?.addEventListener("change", invalidate);
+				if (shortcut.kind === "preflight") await bindShortcut(shortcut.accelerator);
+				return refreshLocale();
+			case "expand": return refreshLocale();
+			case "collapse":
+			case "stop":
+				message();
+				fullScreen = void 0;
+				if (board) {
+					board.closeEditor();
+					board.popup = void 0;
+					board.focus = void 0;
+				}
+				if (payload.type === "stop") {
+					media?.removeEventListener("change", invalidate);
+					await setShortcut({ kind: "stopped" });
+				}
+		}
+	}
+}
+function render(env = {}) {
+	const model = board ??= new Board(localStorage);
+	return {
+		tray: {
+			icon: "ri:layout-grid-line",
+			tooltip: chinese ? "四象限清单" : "Quadrants"
+		},
+		panel: panel(model, env, {
+			zh: chinese,
+			dark: media?.matches ?? false,
+			feedback,
+			shortcutError: shortcut.kind === "unavailable",
+			message,
+			full: fullScreen ?? env.openMode === "fullscreen",
+			settings: () => windowAction(() => $metrix.settings.open()),
+			close: () => windowAction(() => $metrix.panel.close()),
+			toggleFull: () => windowAction(async () => {
+				const next = !await $metrix.panel.isFullScreen();
+				await $metrix.panel.setFullScreen(next);
+				fullScreen = next;
+			})
+		})
+	};
+}
+var src_default = {
+	scheduled,
+	event,
+	render
+};
+export { src_default as default };
+
+]]></script>
+</bar>
